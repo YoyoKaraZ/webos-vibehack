@@ -26,6 +26,7 @@
   var MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre',
     'octobre', 'novembre', 'décembre'];
 
+  var ICON_AUDIO = 'M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z';
   var ICON_INPUT = 'M18,7V4c0,-1.1 -0.9,-2 -2,-2H8C6.9,2 6,2.9 6,4v3H5v6l3,6v3h8v-3l3,-6V7H18zM8,4h8v3h-2V5h-1v2h-2V5h-1v2H8V4z';
   var ICON_LIVETV = 'M21,6h-7.59l3.29,-3.29L16,2l-4,4l-4,-4l-0.71,0.71L10.59,6H3c-1.1,0 -2,0.89 -2,2v12c0,1.1 0.9,2 2,2h18c1.1,0 2,-0.89 2,-2V8C23,6.89 22.1,6 21,6zM21,20H3V8h18V20zM9,10v8l7,-4L9,10z';
 
@@ -657,10 +658,12 @@
     rootLuna('luna://com.webos.service.eim/getAllInputStatus', function (reply) {
       if (!reply.devices) return;
       liveInputs = reply.devices.filter(function (d) {
-        // The sound bar on the eARC port is plugged in too, but has no picture (CEC audio system).
-        var audioOnly = (d.subList || []).some(function (s) { return s.cecpDevType === 5; });
-        return d.hdmiPlugIn !== false && !audioOnly;
-      }).map(function (d) { return { appId: d.appId, label: d.label }; });
+        return d.hdmiPlugIn !== false;
+      }).map(function (d) {
+        // The sound bar on the eARC port is listed too, flagged: it has no picture (CEC audio system).
+        var audio = (d.subList || []).some(function (s) { return s.cecpDevType === 5; });
+        return { appId: d.appId, label: d.label, audio: audio };
+      });
     });
   }
 
@@ -669,7 +672,7 @@
     inputRows = [];
     var inputs = liveInputs || (window.TV_APPS && TV_APPS.inputs) || [];
     refreshInputs();   // for next time: something may have been plugged in meanwhile
-    inputs.forEach(function (inp) { addInputRow(ICON_INPUT, inp.label, inp.appId); });
+    inputs.forEach(function (inp) { addInputRow(inp.audio ? ICON_AUDIO : ICON_INPUT, inp.label, inp.appId); });
     if (CONFIG.liveTvApp) {
       if (inputRows.length) panel.appendChild(Object.assign(document.createElement('div'), { className: 'separator' }));
       addInputRow(ICON_LIVETV, 'TV en direct', CONFIG.liveTvApp);
@@ -872,7 +875,8 @@
   function lastInput() {
     rootLuna('luna://com.webos.service.eim/getLastInput', function (reply) {
       var id = reply.lastSourceAppId;
-      var live = (liveInputs || []).map(function (i) { return i.appId; });
+      // Home on the launcher goes back to a picture source, never to the sound bar.
+      var live = (liveInputs || []).filter(function (i) { return !i.audio; }).map(function (i) { return i.appId; });
       if (live.length && live.indexOf(id) < 0) id = live[0];
       if (id) launch(id, 'la dernière source');
       else toast('Aucune source récente');

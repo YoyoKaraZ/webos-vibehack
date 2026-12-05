@@ -12,6 +12,7 @@
   var KEY = { LEFT: 37, RIGHT: 39, OK: 13, BACK: 461, ESC: 27 };
   var CACHE_KEY = 'inputs.cache';
   var ICON_CONSOLE = 'M21.58,16.09l-1.09,-7.66C20.21,6.46 18.52,5 16.53,5H7.47C5.48,5 3.79,6.46 3.51,8.43l-1.09,7.66C2.2,17.63 3.39,19 4.94,19c0.68,0 1.32,-0.27 1.8,-0.75L9,16h6l2.25,2.25c0.48,0.48 1.13,0.75 1.8,0.75C20.61,19 21.8,17.63 21.58,16.09zM11,11H9v2H8v-2H6v-1h2V8h1v2h2V11zM15,10c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1 1,0.45 1,1S15.55,10 15,10zM17,13c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1 1,0.45 1,1S17.55,13 17,13z';
+  var ICON_AUDIO = 'M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z';
   var ICON_INPUT = 'M18,7V4c0,-1.1 -0.9,-2 -2,-2H8C6.9,2 6,2.9 6,4v3H5v6l3,6v3h8v-3l3,-6V7H18zM8,4h8v3h-2V5h-1v2h-2V5h-1v2H8V4z';
 
   var cardsEl = document.getElementById('cards');
@@ -55,7 +56,7 @@
       var card = document.createElement('div');
       card.className = 'card' + (inp.appId === current ? ' current' : '');
       card.innerHTML = '<span class="now"></span><svg viewBox="0 0 24 24"><path d="' +
-        (inp.console ? ICON_CONSOLE : ICON_INPUT) + '"/></svg>';
+        (inp.audio ? ICON_AUDIO : inp.console ? ICON_CONSOLE : ICON_INPUT) + '"/></svg>';
       var label = document.createElement('div');
       label.className = 'label';
       label.textContent = inp.name;
@@ -80,17 +81,17 @@
     cards[i].classList.add('focused');
   }
 
-  /** Inputs with something to watch: plugged in, and not an audio-only device (a sound bar). */
+  /** Inputs with something plugged in, the sound bar (audio-only, CEC audio system) included. */
   function refresh() {
     rootLuna('luna://com.webos.service.eim/getAllInputStatus', function (reply) {
       if (!reply.devices) return;
       var fresh = reply.devices.filter(function (d) {
-        var audioOnly = (d.subList || []).some(function (s) { return s.cecpDevType === 5; });
-        return d.hdmiPlugIn !== false && !audioOnly;
+        return d.hdmiPlugIn !== false;
       }).map(function (d) {
         // "PS5 Console de jeu": the device name first, the kind of device under it.
         var label = d.label || d.id, name = label.replace(/ Console de jeu$/, '');
-        return { appId: d.appId, name: name, port: d.id.replace('_', ' '), console: name !== label };
+        var audio = (d.subList || []).some(function (s) { return s.cecpDevType === 5; });
+        return { appId: d.appId, name: name, port: d.id.replace('_', ' '), console: name !== label, audio: audio };
       });
       var changed = JSON.stringify(fresh) !== JSON.stringify(inputs);
       inputs = fresh;
