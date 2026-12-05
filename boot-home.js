@@ -198,6 +198,86 @@ function watchRemote() {
   p.on('close', () => setTimeout(watchRemote, 5000));
 }
 
+/**
+ * Aerial screensaver. On webOS 10 its app (org.aabytt.webos.custom-screensaver-aerial) bind-mounts
+ * a web version over LG's screensaver from its init.d script, then restarts the app manager (SAM)
+ * so webOS sees the new appinfo. After a cold boot that restart closed whatever was on screen: the
+ * HDMI input went away, LG's home came up, and the PS5 had to negotiate its HDMI 2.1 HDR link all
+ * over again (2026-12-05). That init.d link is removed and this service does the mount instead,
+ * restarting SAM only when nothing is lost: at once if no input is on screen, otherwise when the
+ * TV next goes to standby. Until then, the screensaver is LG's (or none).
+ */
+const AERIAL_ASSETS = '/media/developer/apps/usr/palm/applications/org.aabytt.webos.custom-screensaver-aerial/assets';
+const SCREENSAVER_DIR = '/usr/palm/applications/com.webos.app.screensaver';
+let samRestartPending = false;
+
+function sh(cmd) {
+  return new Promise(resolve => execFile('sh', ['-c', cmd], (err, out) => resolve({ ok: !err, out: String(out || '').trim() })));
+}
+
+async function mountAerial() {
+  if (!fs.existsSync(AERIAL_ASSETS)) return;
+  if ((await sh('findmnt ' + SCREENSAVER_DIR)).ok) return;   // already mounted (and SAM knows it)
+  let info = '';
+  try { info = fs.readFileSync(SCREENSAVER_DIR + '/appinfo.json', 'utf8'); } catch (e) { return; }
+  if (!/"type"\s*:\s*"flutter"/.test(info)) return;
+  const m = await sh('mount --bind ' + AERIAL_ASSETS + ' ' + SCREENSAVER_DIR);
+  if (!m.ok) { log('boot: Aerial screensaver could not be mounted'); return; }
+  samRestartPending = true;
+  // At boot the input may not be on screen yet: the one the TV was turned off on counts too.
+  if (await isPictureSource(await foreground()) || await isPictureSource(lastApp)) {
+    log('boot: Aerial screensaver mounted, app manager restart deferred to standby (an input is on screen)');
+  } else {
+    restartSam('boot');
+  }
+}
+
+async function restartSam(why) {
+  if (!samRestartPending) return;
+  samRestartPending = false;
+  const r = await sh('systemctl restart sam.service');
+  log(why + ': app manager restarted for the Aerial screensaver' + (r.ok ? '' : ' (failed)'));
+}
+
+/**
+ * Notes every HDMI signal change webOS reports (resolution, HDR, link rate, or no signal), to tell
+ * a dropped HDMI link from anything else when the picture goes black.
+ */
+function watchHdmi() {
+  const p = spawn('tail', ['-n', '0', '-F', '/var/log/messages']);
+  children.push(p);
+  let buf = '', pending = null, timer = null;
+  p.stdout.on('data', chunk => {
+    buf += chunk;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      const at = line.indexOf('NL_EXTINPUTS_HDMI_STATUS ');
+      if (at < 0) continue;
+      let msg;
+      try { msg = JSON.parse(line.slice(at + 25).trim()); } catch (e) { continue; }
+      if (msg.port !== undefined && pending && pending.port !== undefined) flush();   // a new change begins
+      pending = Object.assign(pending || {}, msg);   // webOS splits one change over three lines
+      clearTimeout(timer);
+      timer = setTimeout(flush, 300);
+    }
+  });
+  function flush() {
+    clearTimeout(timer);
+    const m = pending; pending = null;
+    if (!m) return;
+    if (!m.frl_rate && m.colorimetry === 'NODATA' && !m.vendor_name) {
+      log('hdmi ' + (m.port || '?') + ': no signal' + (m.width ? ' (' + m.width + 'x' + m.height + ')' : ''));
+    } else {
+      log('hdmi ' + m.port + ': ' + (m.product_description || m.vendor_name || '?') + ' ' + m.width + 'x' + m.height +
+        '@' + m.frame_rate + ' ' + (m.hdr_type || '?') + ' ' + (m.color_depth || '') + ' ' + (m.pixel_encoding || '') +
+        ' frl ' + m.frl_rate + (m.allm ? ' allm' : '') + (m.vrr_enabled ? ' vrr' : ''));
+    }
+  }
+  p.on('close', () => setTimeout(watchHdmi, 5000));
+}
+
 /** The light sync never starts on its own: at boot, make sure it is off (see lights.js). */
 const LIGHTS = '/home/root/tvhome/lights.js';
 async function restoreLights() {
@@ -283,11 +363,13 @@ function watchPower() {
         restoreLights();
         keepAlive();
         watchRemote();
+        mountAerial();
         if (msg.state === 'Active') poweredOn('boot', msg);
       } else if (state === null) {
         // resubscribed: just pick up the current state
       } else if (msg.state !== state) {
         log('power ' + state + ' -> ' + msg.state);
+        if (AWAKE.indexOf(msg.state) < 0) setTimeout(() => restartSam('standby'), 3000);
         if (msg.state === 'Active' && AWAKE.indexOf(state) < 0) poweredOn('wake', msg);
       } else if (msg.state === 'Active' && POWER_OFF.test(msg.processing || '')) {
         poweringOff();
@@ -357,7 +439,12 @@ function watchEnergySaving() {
   });
 }
 
+// The log reader would outlive the service when it is stopped (install.sh restarts it): stop it too.
+const children = [];
+process.on('SIGTERM', () => { children.forEach(c => { try { c.kill(); } catch (e) { /* gone */ } }); process.exit(0); });
+
 watchPower();
 watchForeground();
 watchEnergySaving();
 watchPreloads();
+watchHdmi();
